@@ -1,3 +1,4 @@
+
 name: Cập nhật bài viết mới nhất
 
 on:
@@ -6,7 +7,6 @@ on:
     - cron: '0 1 * * *'
   workflow_dispatch:
 
-# Chỉ xin đúng quyền cần để commit lại README.
 permissions:
   contents: write
 
@@ -17,6 +17,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v5
 
@@ -24,17 +25,98 @@ jobs:
         with:
           node-version: 22
 
+      # Bước 1: Kiểm tra kết nối RSS từ GitHub Actions runner.
+      - name: Chẩn đoán RSS endpoint
+        run: |
+          echo "=== RSS endpoint ==="
+          echo "https://tiennhm.io.vn/blog/rss.xml"
+
+          echo ""
+          echo "=== Test với User-Agent của script ==="
+          curl -sS -L \
+            --max-time 20 \
+            -D /tmp/rss-headers.txt \
+            -o /tmp/rss-body.xml \
+            -w "\nHTTP Status: %{http_code}\nRemote IP: %{remote_ip}\n" \
+            -H "User-Agent: readme-updater" \
+            -H "Accept: application/rss+xml, application/xml, text/xml, */*" \
+            https://tiennhm.io.vn/blog/rss.xml || true
+
+          echo ""
+          echo "=== Response headers ==="
+          cat /tmp/rss-headers.txt || true
+
+          echo ""
+          echo "=== Response body (first 30 lines) ==="
+          head -n 30 /tmp/rss-body.xml || true
+
+      # Bước 2: Kiểm tra bằng Node.js với đúng header của script.
+      - name: Kiểm tra RSS bằng Node.js
+        run: |
+          node <<'NODE'
+          const FEED = 'https://tiennhm.io.vn/blog/rss.xml';
+
+          async function test(userAgent) {
+            console.log(`\n=== Testing User-Agent: ${userAgent} ===`);
+
+            const response = await fetch(FEED, {
+              headers: {
+                'user-agent': userAgent,
+                'accept': 'application/rss+xml, application/xml, text/xml, */*'
+              },
+              signal: AbortSignal.timeout(20000)
+            });
+
+            console.log('HTTP Status:', response.status);
+            console.log('CF-Ray:', response.headers.get('cf-ray'));
+            console.log('Server:', response.headers.get('server'));
+            console.log('Content-Type:', response.headers.get('content-type'));
+
+            const body = await response.text();
+            console.log('Response body:', body.slice(0, 500));
+
+            return response.ok;
+          }
+
+          async function main() {
+            const scriptUAOk = await test('readme-updater');
+
+            // Test đối chứng để phát hiện vấn đề liên quan User-Agent.
+            const browserUAOk = await test(
+              'Mozilla/5.0 (compatible; RSS-Reader/1.0)'
+            );
+
+            if (!scriptUAOk) {
+              throw new Error(
+                'RSS không truy cập được bằng User-Agent của script.'
+              );
+            }
+
+            console.log('\nRSS endpoint hoạt động.');
+            console.log('Browser User-Agent:', browserUAOk ? 'OK' : 'FAILED');
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+
+      # Bước 3: Chỉ chạy khi RSS đã vượt qua kiểm tra.
       - name: Đọc RSS và ghi lại README
         run: node scripts/update-readme-posts.js
 
+      # Bước 4: Commit README nếu có thay đổi.
       - name: Commit nếu có thay đổi
         run: |
           if git diff --quiet -- README.md; then
             echo "README không đổi, bỏ qua commit."
             exit 0
           fi
-          git config user.name  'github-actions[bot]'
+
+          git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
           git add README.md
           git commit -m 'chore: cập nhật danh sách bài viết mới nhất'
           git push

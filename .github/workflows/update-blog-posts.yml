@@ -19,49 +19,26 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Checkout repository
       - uses: actions/checkout@v5
 
+      # Setup Node.js
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      # Bước 1: Kiểm tra kết nối RSS từ GitHub Actions runner.
-      - name: Chẩn đoán RSS endpoint
-        run: |
-          echo "=== RSS endpoint ==="
-          echo "https://tiennhm.io.vn/blog/rss.xml"
-
-          echo ""
-          echo "=== Test với User-Agent của script ==="
-          curl -sS -L \
-            --max-time 20 \
-            -D /tmp/rss-headers.txt \
-            -o /tmp/rss-body.xml \
-            -w "\nHTTP Status: %{http_code}\nRemote IP: %{remote_ip}\n" \
-            -H "User-Agent: readme-updater" \
-            -H "Accept: application/rss+xml, application/xml, text/xml, */*" \
-            https://tiennhm.io.vn/blog/rss.xml || true
-
-          echo ""
-          echo "=== Response headers ==="
-          cat /tmp/rss-headers.txt || true
-
-          echo ""
-          echo "=== Response body (first 30 lines) ==="
-          head -n 30 /tmp/rss-body.xml || true
-
-      # Bước 2: Kiểm tra bằng Node.js với đúng header của script.
-      - name: Kiểm tra RSS bằng Node.js
+      # Kiểm tra RSS endpoint
+      - name: Kiểm tra RSS endpoint
         run: |
           node <<'NODE'
           const FEED = 'https://tiennhm.io.vn/blog/rss.xml';
 
-          async function test(userAgent) {
-            console.log(`\n=== Testing User-Agent: ${userAgent} ===`);
+          async function main() {
+            console.log(`Checking RSS: ${FEED}`);
 
             const response = await fetch(FEED, {
               headers: {
-                'user-agent': userAgent,
+                'user-agent': 'Mozilla/5.0 (compatible; RSS-Reader/1.0)',
                 'accept': 'application/rss+xml, application/xml, text/xml, */*'
               },
               signal: AbortSignal.timeout(20000)
@@ -72,28 +49,24 @@ jobs:
             console.log('Server:', response.headers.get('server'));
             console.log('Content-Type:', response.headers.get('content-type'));
 
-            const body = await response.text();
-            console.log('Response body:', body.slice(0, 500));
-
-            return response.ok;
-          }
-
-          async function main() {
-            const scriptUAOk = await test('readme-updater');
-
-            // Test đối chứng để phát hiện vấn đề liên quan User-Agent.
-            const browserUAOk = await test(
-              'Mozilla/5.0 (compatible; RSS-Reader/1.0)'
-            );
-
-            if (!scriptUAOk) {
-              throw new Error(
-                'RSS không truy cập được bằng User-Agent của script.'
-              );
+            if (!response.ok) {
+              throw new Error(`RSS trả về HTTP ${response.status}`);
             }
 
-            console.log('\nRSS endpoint hoạt động.');
-            console.log('Browser User-Agent:', browserUAOk ? 'OK' : 'FAILED');
+            const contentType = response.headers.get('content-type') || '';
+
+            if (!contentType.includes('xml')) {
+              throw new Error(`Response không phải XML: ${contentType}`);
+            }
+
+            const body = await response.text();
+
+            if (!body.includes('<rss')) {
+              throw new Error('Response không chứa RSS root element.');
+            }
+
+            console.log('RSS endpoint hoạt động bình thường.');
+            console.log('RSS content length:', body.length);
           }
 
           main().catch(error => {
@@ -102,11 +75,11 @@ jobs:
           });
           NODE
 
-      # Bước 3: Chỉ chạy khi RSS đã vượt qua kiểm tra.
+      # Update README
       - name: Đọc RSS và ghi lại README
         run: node scripts/update-readme-posts.js
 
-      # Bước 4: Commit README nếu có thay đổi.
+      # Commit changes
       - name: Commit nếu có thay đổi
         run: |
           if git diff --quiet -- README.md; then
